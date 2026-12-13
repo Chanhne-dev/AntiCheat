@@ -1,9 +1,8 @@
-name: Release plugin
+name: Release
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
 
 permissions:
   contents: write
@@ -12,40 +11,60 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0   # lấy đủ lịch sử và tag để viết changelog
 
-      - name: Set up Java
-        uses: actions/setup-java@v6
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
           cache: ${{ hashFiles('pom.xml') != '' && 'maven' || 'gradle' }}
 
-      - name: Build
+      - name: Build jar
         run: |
           if [ -f pom.xml ]; then
             mvn -B clean package
-          else
+          elif [ -f gradlew ]; then
             chmod +x gradlew
             ./gradlew clean build --no-daemon
+          else
+            echo "::error::Không tìm thấy pom.xml hoặc gradlew"
+            exit 1
           fi
 
-      - name: Collect jar files
+      - name: Collect jar
         run: |
           mkdir dist
-          find . \( -path '*/build/libs/*.jar' -o -path '*/target/*.jar' \) \
-            ! -name '*-sources.jar' ! -name '*-javadoc.jar' \
-            ! -name '*-plain.jar' ! -name 'original-*.jar' \
+          find . \( -path '*/target/*.jar' -o -path '*/build/libs/*.jar' \) \
+            ! -name 'original-*' ! -name '*-sources.jar' \
+            ! -name '*-javadoc.jar' ! -name '*-plain.jar' \
             -exec cp {} dist/ \;
-          cd dist
-          sha256sum *.jar > SHA256SUMS.txt
+          ls dist/*.jar
 
-      - name: Create GitHub release
+      - name: Write release notes
+        run: |
+          PREV=$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+          RANGE="${PREV:+$PREV..}${GITHUB_REF_NAME}"
+          {
+            echo "## ${GITHUB_REPOSITORY#*/} ${GITHUB_REF_NAME}"
+            echo "Build: $(TZ=Asia/Ho_Chi_Minh date '+%Y-%m-%d %H:%M') (GMT+7)"
+            echo
+            echo "### Changelog / Nhật ký thay đổi"
+            git log "$RANGE" --no-merges --pretty='- %s (%h)'
+            echo
+            echo "### SHA-256"
+            echo '```'
+            (cd dist && sha256sum *.jar)
+            echo '```'
+          } > notes.md
+          cat notes.md
+
+      - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
+          gh release create "$GITHUB_REF_NAME" dist/*.jar \
             --title "$GITHUB_REF_NAME" \
-            --generate-notes \
+            --notes-file notes.md \
             --verify-tag
